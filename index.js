@@ -1,7 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
-const { MongoClient, ServerApiVersion } = require('mongodb');
+const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
+const bcrypt = require('bcrypt');
 const app = express();
 const port = process.env.PORT || 5000;
 
@@ -24,12 +25,14 @@ const client = new MongoClient(uri, {
 let database;
 let diseaseCollection;
 let usersCollection;
+let loanRequestsCollection;
 
 async function run() {
   try {
     console.log("Connected to MongoDB successfully!");
     database = client.db("fundMateDB");
     usersCollection = database.collection("users");
+    loanRequestsCollection = database.collection("loanRequests");
   } catch (error) {
     console.error("MongoDB connection error:", error);
     process.exit(1);
@@ -66,12 +69,16 @@ app.post('/api/register', async (req, res) => {
       });
     }
 
+    // Hash the password
+    const saltRounds = 10;
+    const hashedPassword = await bcrypt.hash(Password, saltRounds);
+
     // Create new user
     const newUser = {
       fullName,
       Email,
       Phone,
-      Password, // Note: In production, you should hash the password
+      Password: hashedPassword,
       createdAt: new Date()
     };
 
@@ -115,8 +122,10 @@ app.post('/api/login', async (req, res) => {
       });
     }
 
-    // Check password (Note: In production, compare hashed passwords)
-    if (user.Password !== Password) {
+    // Compare hashed password
+    const isPasswordValid = await bcrypt.compare(Password, user.Password);
+    
+    if (!isPasswordValid) {
       return res.status(401).json({ 
         success: false, 
         message: 'Invalid email or password' 
@@ -140,6 +149,142 @@ app.post('/api/login', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error during login' 
+    });
+  }
+});
+
+app.get('/', (req, res) => {
+  res.send('FundMate API running');
+});
+
+// Create loan request endpoint
+app.post('/api/loan-requests', async (req, res) => {
+  try {
+    const { 
+      loanTitle, 
+      loanAmount, 
+      purpose, 
+      preferredTenure, 
+      repaymentSchedule,
+      collateralNotes,
+      attachments,
+      userEmail
+    } = req.body;
+
+    // Validate required fields
+    if (!loanTitle || !loanAmount || !purpose || !preferredTenure || !repaymentSchedule) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Loan Title, Loan Amount, Purpose, Preferred Tenure, and Repayment Schedule are required' 
+      });
+    }
+
+    // Validate loan amount is a number
+    if (isNaN(loanAmount) || loanAmount <= 0) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Loan Amount must be a positive number' 
+      });
+    }
+
+    // Create new loan request
+    const newLoanRequest = {
+      loanTitle,
+      loanAmount: parseFloat(loanAmount),
+      purpose,
+      preferredTenure,
+      repaymentSchedule,
+      collateralNotes: collateralNotes || '',
+      attachments: attachments || [],
+      userEmail: userEmail || '',
+      status: 'pending',
+      createdAt: new Date()
+    };
+
+    const result = await loanRequestsCollection.insertOne(newLoanRequest);
+
+    res.status(201).json({
+      success: true,
+      message: 'Loan request submitted successfully',
+      loanRequestId: result.insertedId
+    });
+
+  } catch (error) {
+    console.error('Loan request error:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while submitting loan request' 
+    });
+  }
+});
+
+// Get all loan requests endpoint
+app.get('/api/loan-requests', async (req, res) => {
+  try {
+    const { userEmail, status } = req.query;
+    
+    // Build query filter
+    let query = {};
+    if (userEmail) {
+      query.userEmail = userEmail;
+    }
+    if (status) {
+      query.status = status;
+    }
+
+    const loanRequests = await loanRequestsCollection
+      .find(query)
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      count: loanRequests.length,
+      data: loanRequests
+    });
+
+  } catch (error) {
+    console.error('Error fetching loan requests:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while fetching loan requests' 
+    });
+  }
+});
+
+// Get single loan request by ID
+app.get('/api/loan-requests/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid loan request ID' 
+      });
+    }
+
+    const loanRequest = await loanRequestsCollection.findOne({ 
+      _id: new ObjectId(id) 
+    });
+
+    if (!loanRequest) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Loan request not found' 
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: loanRequest
+    });
+
+  } catch (error) {
+    console.error('Error fetching loan request:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while fetching loan request' 
     });
   }
 });
