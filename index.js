@@ -26,6 +26,7 @@ let database;
 let diseaseCollection;
 let usersCollection;
 let loanRequestsCollection;
+let campaignsCollection;
 
 async function run() {
   try {
@@ -33,6 +34,7 @@ async function run() {
     database = client.db("fundMateDB");
     usersCollection = database.collection("users");
     loanRequestsCollection = database.collection("loanRequests");
+    campaignsCollection = database.collection("campaigns");
   } catch (error) {
     console.error("MongoDB connection error:", error);
     process.exit(1);
@@ -281,6 +283,157 @@ app.get('/api/loan-requests/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching loan request' 
+    });
+  }
+});
+
+// Create campaign endpoint
+app.post('/api/campaigns', async (req, res) => {
+  try {
+    const { 
+      campaignTitle,
+      category,
+      targetAmount,
+      campaignDuration,
+      location,
+      shortDescription,
+      campaignStory,
+      campaignImages,
+      urgencyLevel,
+      campaignTags,
+      creatorEmail
+    } = req.body;
+
+    // Validate required fields
+    if (!campaignTitle || !category || !targetAmount || !campaignDuration || !location || !shortDescription || !campaignStory || !urgencyLevel) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Campaign Title, Category, Target Amount, Campaign Duration, Location, Short Description, Campaign Story, and Urgency Level are required' 
+      });
+    }
+
+    // Validate target amount is a number
+    if (isNaN(targetAmount) || targetAmount <= 0) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Target Amount must be a positive number' 
+      });
+    }
+
+    // Validate urgency level
+    const validUrgencyLevels = ['low', 'medium', 'high', 'critical'];
+    if (!validUrgencyLevels.includes(urgencyLevel.toLowerCase())) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Urgency Level must be one of: low, medium, high, critical' 
+      });
+    }
+
+    // Create new campaign
+    const newCampaign = {
+      campaignTitle,
+      category,
+      targetAmount: parseFloat(targetAmount),
+      campaignDuration,
+      location,
+      shortDescription,
+      campaignStory,
+      campaignImages: campaignImages || [],
+      urgencyLevel: urgencyLevel.toLowerCase(),
+      campaignTags: campaignTags || [],
+      creatorEmail: creatorEmail || '',
+      raisedAmount: 0,
+      donorsCount: 0,
+      status: 'active',
+      createdAt: new Date()
+    };
+
+    const result = await campaignsCollection.insertOne(newCampaign);
+
+    res.status(201).json({
+      success: true,
+      message: 'Campaign created successfully',
+      campaignId: result.insertedId
+    });
+
+  } catch (error) {
+    console.error('Campaign creation error:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while creating campaign' 
+    });
+  }
+});
+
+// Get all campaigns endpoint
+app.get('/api/campaigns', async (req, res) => {
+  try {
+    const { category, urgencyLevel, status, creatorEmail } = req.query;
+    
+    // Build query filter
+    let query = {};
+    if (category) {
+      query.category = category;
+    }
+    if (urgencyLevel) {
+      query.urgencyLevel = urgencyLevel.toLowerCase();
+    }
+    if (status) {
+      query.status = status;
+    }
+    if (creatorEmail) {
+      query.creatorEmail = creatorEmail;
+    }
+
+    const campaigns = await campaignsCollection
+      .find(query)
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json(campaigns);
+
+  } catch (error) {
+    console.error('Error fetching campaigns:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while fetching campaigns' 
+    });
+  }
+});
+
+// Get single campaign by ID
+app.get('/api/campaigns/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid campaign ID' 
+      });
+    }
+
+    const campaign = await campaignsCollection.findOne({ 
+      _id: new ObjectId(id) 
+    });
+
+    if (!campaign) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Campaign not found' 
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: campaign
+    });
+
+  } catch (error) {
+    console.error('Error fetching campaign:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error while fetching campaign' 
     });
   }
 });
