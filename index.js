@@ -237,11 +237,7 @@ app.get('/api/loan-requests', async (req, res) => {
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.status(200).json({
-      success: true,
-      count: loanRequests.length,
-      data: loanRequests
-    });
+    res.status(200).json(loanRequests);
 
   } catch (error) {
     console.error('Error fetching loan requests:', error);
