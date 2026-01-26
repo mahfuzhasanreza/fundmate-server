@@ -173,17 +173,21 @@ app.post('/api/loan-requests', async (req, res) => {
       loanAmount, 
       purpose, 
       preferredTenure, 
+      interestRate,
       repaymentSchedule,
       collateralNotes,
       attachments,
-      userEmail
+      userEmail,
+      borrowerName,
+      borrowerAvatar,
+      borrowerLocation
     } = req.body;
 
     // Validate required fields
-    if (!loanTitle || !loanAmount || !purpose || !preferredTenure || !repaymentSchedule) {
+    if (!loanTitle || !loanAmount || !purpose || !preferredTenure || !repaymentSchedule || !userEmail) {
       return res.status(400).json({ 
         success: false, 
-        message: 'Loan Title, Loan Amount, Purpose, Preferred Tenure, and Repayment Schedule are required' 
+        message: 'Loan Title, Loan Amount, Purpose, Preferred Tenure, Repayment Schedule, and User Email are required' 
       });
     }
 
@@ -201,10 +205,14 @@ app.post('/api/loan-requests', async (req, res) => {
       loanAmount: parseFloat(loanAmount),
       purpose,
       preferredTenure,
+      interestRate: interestRate !== undefined ? Number(interestRate) : undefined,
       repaymentSchedule,
       collateralNotes: collateralNotes || '',
       attachments: attachments || [],
       userEmail: userEmail || '',
+      borrowerName: borrowerName || '',
+      borrowerAvatar: borrowerAvatar || '',
+      borrowerLocation: borrowerLocation || '',
       status: 'pending',
       createdAt: new Date()
     };
@@ -298,9 +306,60 @@ app.get('/api/loan-requests/:id', async (req, res) => {
       });
     }
 
+    const borrowerEmail = loanRequest.userEmail || '';
+    let totalBorrowed = 0;
+    let successfulLoans = 0;
+    let memberSince = 'N/A';
+
+    if (borrowerEmail) {
+      const borrowerLoanIds = await loanRequestsCollection
+        .find({ userEmail: borrowerEmail }, { projection: { _id: 1 } })
+        .toArray();
+      const loanRequestIds = borrowerLoanIds.map((doc) => doc._id);
+
+      const agreements = await loanAgreementsCollection
+        .find({
+          $or: [
+            { 'borrower.email': borrowerEmail },
+            ...(loanRequestIds.length ? [{ loanRequestId: { $in: loanRequestIds } }] : [])
+          ]
+        })
+        .toArray();
+
+      const uniqueAgreements = new Map();
+      agreements.forEach((agreement) => {
+        if (agreement && agreement._id) {
+          uniqueAgreements.set(String(agreement._id), agreement);
+        }
+      });
+      const agreementList = Array.from(uniqueAgreements.values());
+
+      totalBorrowed = agreementList.reduce((sum, agreement) => {
+        const acceptedAmount = agreement && agreement.loan ? Number(agreement.loan.acceptedAmount) : 0;
+        return sum + (Number.isFinite(acceptedAmount) ? acceptedAmount : 0);
+      }, 0);
+
+      successfulLoans = agreementList.filter((agreement) => agreement.status === 'completed').length;
+
+      const userRecord = await usersCollection.findOne({ Email: borrowerEmail });
+      if (userRecord && userRecord.createdAt) {
+        memberSince = userRecord.createdAt;
+      }
+    }
+
     res.status(200).json({
       success: true,
-      data: loanRequest
+      data: {
+        ...loanRequest,
+        borrower: {
+          name: loanRequest.borrowerName || '',
+          avatar: loanRequest.borrowerAvatar || '',
+          location: loanRequest.borrowerLocation || '',
+          totalBorrowed,
+          successfulLoans,
+          memberSince
+        }
+      }
     });
 
   } catch (error) {
