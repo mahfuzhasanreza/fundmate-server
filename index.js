@@ -489,7 +489,7 @@ app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) =
 
     await offersCollection.updateOne(
       { _id: new ObjectId(offerId) },
-      { $set: { status: 'accepted' } }
+      { $set: { status: 'accepted', agreementId: agreementResult.insertedId } }
     );
 
     await offersCollection.updateMany(
