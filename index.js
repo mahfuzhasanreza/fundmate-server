@@ -761,11 +761,26 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
       }
     }
 
+    if (!borrower) {
+      borrower = {
+        name: agreement.borrower && agreement.borrower.name ? agreement.borrower.name : '',
+        email: agreement.borrower && agreement.borrower.email ? agreement.borrower.email : '',
+        avatar: agreement.borrower && agreement.borrower.avatar ? agreement.borrower.avatar : '',
+        location: agreement.borrower && agreement.borrower.location ? agreement.borrower.location : ''
+      };
+    }
+
+    const lender = {
+      name: agreement.lender && agreement.lender.name ? agreement.lender.name : '',
+      email: agreement.lender && agreement.lender.email ? agreement.lender.email : ''
+    };
+
     res.status(200).json({
       success: true,
       data: {
         ...agreement,
-        borrower
+        borrower,
+        lender
       }
     });
   } catch (error) {
@@ -955,6 +970,92 @@ app.post('/api/loan-agreements/:agreementId/payments/:paymentId/receipt', receip
     res.status(500).json({
       success: false,
       message: 'Server error while uploading receipt'
+    });
+  }
+});
+
+// Reject repayment plan item
+app.post('/api/loan-agreements/:agreementId/payments/:paymentId/reject', async (req, res) => {
+  try {
+    const { agreementId, paymentId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    if (!paymentId || typeof paymentId !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    let repaymentPlan = Array.isArray(agreement.repaymentPlan) ? agreement.repaymentPlan : [];
+    if (!repaymentPlan.length && agreement.loan) {
+      repaymentPlan = buildRepaymentPlan({
+        principal: Number(agreement.loan.acceptedAmount),
+        annualRate: Number(agreement.loan.interestRate),
+        tenureMonths: Number(agreement.loan.tenure),
+        startDate: agreement.createdAt || new Date()
+      });
+      if (repaymentPlan.length) {
+        await loanAgreementsCollection.updateOne(
+          { _id: new ObjectId(agreementId) },
+          { $set: { repaymentPlan } }
+        );
+      }
+    }
+
+    const paymentIdNumber = Number(paymentId);
+    if (!Number.isFinite(paymentIdNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+
+    const index = repaymentPlan.findIndex((item) => Number(item.id) === paymentIdNumber);
+    if (index === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'Payment not found'
+      });
+    }
+
+    repaymentPlan[index] = {
+      ...repaymentPlan[index],
+      status: 'rejected',
+      rejectedAt: new Date().toISOString()
+    };
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $set: { repaymentPlan } }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: { repaymentPlan }
+    });
+  } catch (error) {
+    console.error('Error rejecting payment:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while rejecting payment'
     });
   }
 });
