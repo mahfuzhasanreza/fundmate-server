@@ -24,6 +24,7 @@ app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 const roundTo2 = (num) => Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
+const getAuthEmail = (req) => (req.user && req.user.email ? req.user.email : null);
 
 const addMonths = (date, months) => {
   const d = new Date(date);
@@ -814,7 +815,12 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
         ...agreement,
         borrower,
         lender,
-        documents: Array.isArray(agreement.documents) ? agreement.documents : []
+        documents: Array.isArray(agreement.documents)
+          ? agreement.documents.map((doc) => ({
+              ...doc,
+              deleteRequests: doc.deleteRequests || { borrower: false, lender: false }
+            }))
+          : []
       }
     });
   } catch (error) {
@@ -1117,9 +1123,16 @@ app.get('/api/loan-agreements/:agreementId/documents', async (req, res) => {
       });
     }
 
+    const documents = Array.isArray(agreement.documents)
+      ? agreement.documents.map((doc) => ({
+          ...doc,
+          deleteRequests: doc.deleteRequests || { borrower: false, lender: false }
+        }))
+      : [];
+
     res.status(200).json({
       success: true,
-      data: Array.isArray(agreement.documents) ? agreement.documents : []
+      data: documents
     });
   } catch (error) {
     console.error('Error fetching agreement documents:', error);
@@ -1169,6 +1182,7 @@ app.post('/api/loan-agreements/:agreementId/documents', agreementDocsUpload.sing
       uploadedBy: uploadedBy === 'borrower' || uploadedBy === 'lender'
         ? uploadedBy
         : 'borrower',
+      deleteRequests: { borrower: false, lender: false },
       createdAt: new Date()
     };
 
@@ -1186,6 +1200,148 @@ app.post('/api/loan-agreements/:agreementId/documents', agreementDocsUpload.sing
     res.status(500).json({
       success: false,
       message: 'Server error while uploading agreement document'
+    });
+  }
+});
+
+// Request delete for a document (mutual confirmation)
+app.post('/api/loan-agreements/:agreementId/documents/:documentId/delete-request', async (req, res) => {
+  try {
+    const { agreementId, documentId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    const documents = Array.isArray(agreement.documents) ? agreement.documents : [];
+    const docIndex = documents.findIndex((doc) => String(doc._id || doc.id) === String(documentId));
+
+    if (docIndex === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'Document not found'
+      });
+    }
+
+    const doc = documents[docIndex];
+    const deleteRequests = {
+      borrower: doc.deleteRequests && typeof doc.deleteRequests.borrower === 'boolean' ? doc.deleteRequests.borrower : false,
+      lender: doc.deleteRequests && typeof doc.deleteRequests.lender === 'boolean' ? doc.deleteRequests.lender : false
+    };
+
+    const deleteAs = req.body && req.body.role === 'lender' ? 'lender' : 'borrower';
+    deleteRequests[deleteAs] = true;
+
+    if (deleteRequests.borrower && deleteRequests.lender) {
+      const docUrl = doc.url || '';
+      const relative = docUrl.includes('/uploads/')
+        ? docUrl.substring(docUrl.indexOf('/uploads/') + '/uploads/'.length)
+        : '';
+      if (relative) {
+        const filePath = path.join(__dirname, 'uploads', relative);
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
+      }
+      documents.splice(docIndex, 1);
+    } else {
+      documents[docIndex] = {
+        ...doc,
+        deleteRequests
+      };
+    }
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $set: { documents } }
+    );
+
+    const normalizedDocs = documents.map((d) => ({
+      ...d,
+      deleteRequests: d.deleteRequests || { borrower: false, lender: false }
+    }));
+
+    res.status(200).json({
+      success: true,
+      data: { documents: normalizedDocs }
+    });
+  } catch (error) {
+    console.error('Error requesting document delete:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while requesting delete'
+    });
+  }
+});
+
+// Request delete for an agreement (mutual confirmation)
+app.post('/api/loan-agreements/:agreementId/delete-request', async (req, res) => {
+  try {
+    const { agreementId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    const deleteRequests = {
+      borrower: agreement.deleteRequests && typeof agreement.deleteRequests.borrower === 'boolean'
+        ? agreement.deleteRequests.borrower
+        : false,
+      lender: agreement.deleteRequests && typeof agreement.deleteRequests.lender === 'boolean'
+        ? agreement.deleteRequests.lender
+        : false
+    };
+
+    const deleteAs = req.body && req.body.role === 'lender' ? 'lender' : 'borrower';
+    deleteRequests[deleteAs] = true;
+
+    let status = agreement.status || 'active';
+    if (deleteRequests.borrower && deleteRequests.lender) {
+      status = 'deleted';
+    }
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $set: { deleteRequests, status } }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: { status: deleteRequests.borrower && deleteRequests.lender ? 'deleted' : 'pending' }
+    });
+  } catch (error) {
+    console.error('Error requesting agreement delete:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while requesting delete'
     });
   }
 });
