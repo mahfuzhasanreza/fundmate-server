@@ -1,6 +1,9 @@
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
 const { Server } = require('socket.io');
 require('dotenv').config();
 const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
@@ -18,6 +21,23 @@ const io = new Server(server, {
 // middleware
 app.use(cors());
 app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+const agreementUploadStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const { agreementId } = req.params;
+    const safeAgreementId = ObjectId.isValid(agreementId) ? agreementId : 'unknown';
+    const uploadDir = path.join(__dirname, 'uploads', 'agreements', safeAgreementId);
+    fs.mkdirSync(uploadDir, { recursive: true });
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+const agreementUpload = multer({ storage: agreementUploadStorage });
 
 // db connection
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.nz6fjje.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
@@ -627,6 +647,55 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Server error while fetching agreement'
+    });
+  }
+});
+
+// Upload attachment for loan agreement chat
+app.post('/api/loan-agreements/:agreementId/attachments', agreementUpload.single('file'), async (req, res) => {
+  try {
+    const { agreementId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'File is required'
+      });
+    }
+
+    const publicUrl = `${req.protocol}://${req.get('host')}/uploads/agreements/${agreementId}/${req.file.filename}`;
+
+    res.status(201).json({
+      success: true,
+      data: {
+        url: publicUrl,
+        name: req.file.originalname,
+        type: req.file.mimetype
+      }
+    });
+  } catch (error) {
+    console.error('Error uploading agreement attachment:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while uploading attachment'
     });
   }
 });
