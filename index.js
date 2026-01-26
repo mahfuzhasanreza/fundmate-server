@@ -29,6 +29,7 @@ let loanRequestsCollection;
 let campaignsCollection;
 let offersCollection;
 let loanAgreementsCollection;
+let donationsCollection;
 
 async function run() {
   try {
@@ -39,6 +40,7 @@ async function run() {
     campaignsCollection = database.collection("campaigns");
     offersCollection = database.collection("offers");
     loanAgreementsCollection = database.collection("loanAgreements");
+    donationsCollection = database.collection("donations");
   } catch (error) {
     console.error("MongoDB connection error:", error);
     process.exit(1);
@@ -858,6 +860,175 @@ app.get('/api/campaigns/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching campaign' 
+    });
+  }
+});
+
+// Get all donations for a campaign
+app.get('/api/campaigns/:id/donations', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid campaign ID'
+      });
+    }
+
+    const campaign = await campaignsCollection.findOne({ _id: new ObjectId(id) });
+    if (!campaign) {
+      return res.status(404).json({
+        success: false,
+        message: 'Campaign not found'
+      });
+    }
+
+    const donations = await donationsCollection
+      .find({ campaignId: new ObjectId(id) })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      data: donations
+    });
+  } catch (error) {
+    console.error('Error fetching donations:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching donations'
+    });
+  }
+});
+
+// Create a donation for a campaign
+app.post('/api/campaigns/:id/donations', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { donorName, donorEmail, amount, message } = req.body;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid campaign ID'
+      });
+    }
+
+    if (!donorName || !donorEmail || amount === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'Donor Name, Donor Email, and Amount are required'
+      });
+    }
+
+    if (isNaN(amount) || Number(amount) <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Amount must be a positive number'
+      });
+    }
+
+    const campaign = await campaignsCollection.findOne({ _id: new ObjectId(id) });
+    if (!campaign) {
+      return res.status(404).json({
+        success: false,
+        message: 'Campaign not found'
+      });
+    }
+
+    const donation = {
+      campaignId: new ObjectId(id),
+      donorName,
+      donorEmail,
+      amount: Number(amount),
+      message: message || '',
+      createdAt: new Date()
+    };
+
+    const result = await donationsCollection.insertOne(donation);
+
+    await campaignsCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $inc: { raisedAmount: Number(amount) } }
+    );
+
+    res.status(201).json({
+      success: true,
+      data: { ...donation, _id: result.insertedId }
+    });
+  } catch (error) {
+    console.error('Error creating donation:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while creating donation'
+    });
+  }
+});
+
+// Delete a donation
+app.delete('/api/campaigns/:id/donations/:donationId', async (req, res) => {
+  try {
+    const { id, donationId } = req.params;
+    const { userEmail } = req.body;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid campaign ID'
+      });
+    }
+
+    if (!ObjectId.isValid(donationId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid donation ID'
+      });
+    }
+
+    const campaign = await campaignsCollection.findOne({ _id: new ObjectId(id) });
+    if (!campaign) {
+      return res.status(404).json({
+        success: false,
+        message: 'Campaign not found'
+      });
+    }
+
+    const donation = await donationsCollection.findOne({
+      _id: new ObjectId(donationId),
+      campaignId: new ObjectId(id)
+    });
+
+    if (!donation) {
+      return res.status(404).json({
+        success: false,
+        message: 'Donation not found'
+      });
+    }
+
+    if (!userEmail || (donation.donorEmail !== userEmail && campaign.creatorEmail !== userEmail)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden'
+      });
+    }
+
+    await donationsCollection.deleteOne({ _id: new ObjectId(donationId) });
+
+    await campaignsCollection.updateOne(
+      { _id: new ObjectId(id) },
+      { $inc: { raisedAmount: -Number(donation.amount || 0) } }
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'Donation deleted'
+    });
+  } catch (error) {
+    console.error('Error deleting donation:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while deleting donation'
     });
   }
 });
