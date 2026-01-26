@@ -23,6 +23,40 @@ app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
+const roundTo2 = (num) => Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
+
+const addMonths = (date, months) => {
+  const d = new Date(date);
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + months);
+  if (d.getDate() < day) {
+    d.setDate(0);
+  }
+  return d;
+};
+
+const buildRepaymentPlan = ({ principal, annualRate, tenureMonths, startDate }) => {
+  if (!Number.isFinite(principal) || !Number.isFinite(annualRate) || !Number.isFinite(tenureMonths) || tenureMonths <= 0) {
+    return [];
+  }
+  const monthlyRate = annualRate / 100 / 12;
+  const payment = monthlyRate > 0
+    ? (principal * monthlyRate * Math.pow(1 + monthlyRate, tenureMonths)) / (Math.pow(1 + monthlyRate, tenureMonths) - 1)
+    : principal / tenureMonths;
+  const roundedPayment = roundTo2(payment);
+  const baseDate = startDate ? new Date(startDate) : new Date();
+
+  return Array.from({ length: tenureMonths }, (_, i) => ({
+    id: i + 1,
+    amount: roundedPayment,
+    dueDate: addMonths(baseDate, i + 1).toISOString(),
+    status: 'pending',
+    paidDate: null,
+    receiptUrl: '',
+    receiptName: ''
+  }));
+};
+
 const loanAttachmentsStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     const uploadDir = path.join(__dirname, 'uploads', 'loan-attachments', 'tmp');
@@ -62,6 +96,32 @@ const agreementUploadStorage = multer.diskStorage({
 });
 
 const agreementUpload = multer({ storage: agreementUploadStorage });
+
+const receiptUploadStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const { agreementId } = req.params;
+    const safeAgreementId = ObjectId.isValid(agreementId) ? agreementId : 'unknown';
+    const uploadDir = path.join(__dirname, 'uploads', 'agreements', safeAgreementId, 'receipts');
+    fs.mkdirSync(uploadDir, { recursive: true });
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+const receiptUpload = multer({
+  storage: receiptUploadStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
+    if (!allowed.includes(file.mimetype)) {
+      return cb(new Error('Only PDF, JPG, and PNG files are allowed'));
+    }
+    cb(null, true);
+  }
+});
 
 // db connection
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.nz6fjje.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
@@ -588,19 +648,27 @@ app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) =
       ? (principal * monthlyRate * Math.pow(1 + monthlyRate, tenure)) / (Math.pow(1 + monthlyRate, tenure) - 1)
       : principal / tenure;
 
+    const repaymentPlan = buildRepaymentPlan({
+      principal,
+      annualRate,
+      tenureMonths: tenure,
+      startDate: new Date()
+    });
+
     const newAgreement = {
       loanRequestId: new ObjectId(loanId),
       offerId: new ObjectId(offerId),
       status: 'active',
       createdAt: new Date(),
       messages: [],
+      repaymentPlan,
       loan: {
         originalAmount: Number(loanRequest.loanAmount || principal),
         acceptedAmount: principal,
         interestRate: annualRate,
         purpose: loanRequest.purpose || '',
         tenure,
-        monthlyPayment: Number.isFinite(monthlyPayment) ? Number(monthlyPayment.toFixed(2)) : 0
+        monthlyPayment: roundTo2(monthlyPayment)
       },
       borrower: {
         name: loanRequest.userName || loanRequest.fullName || '',
@@ -705,6 +773,188 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Server error while fetching agreement'
+    });
+  }
+});
+
+// Mark repayment plan item as paid
+app.post('/api/loan-agreements/:agreementId/payments/:paymentId/mark-paid', async (req, res) => {
+  try {
+    const { agreementId, paymentId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    if (!paymentId || typeof paymentId !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    let repaymentPlan = Array.isArray(agreement.repaymentPlan) ? agreement.repaymentPlan : [];
+    if (!repaymentPlan.length && agreement.loan) {
+      repaymentPlan = buildRepaymentPlan({
+        principal: Number(agreement.loan.acceptedAmount),
+        annualRate: Number(agreement.loan.interestRate),
+        tenureMonths: Number(agreement.loan.tenure),
+        startDate: agreement.createdAt || new Date()
+      });
+      if (repaymentPlan.length) {
+        await loanAgreementsCollection.updateOne(
+          { _id: new ObjectId(agreementId) },
+          { $set: { repaymentPlan } }
+        );
+      }
+    }
+    const paymentIdNumber = Number(paymentId);
+    if (!Number.isFinite(paymentIdNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+    const index = repaymentPlan.findIndex((item) => Number(item.id) === paymentIdNumber);
+
+    if (index === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'Payment not found'
+      });
+    }
+
+    repaymentPlan[index] = {
+      ...repaymentPlan[index],
+      status: 'paid',
+      paidDate: new Date().toISOString()
+    };
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $set: { repaymentPlan } }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: { repaymentPlan }
+    });
+  } catch (error) {
+    console.error('Error marking payment as paid:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while marking payment as paid'
+    });
+  }
+});
+
+// Upload payment receipt
+app.post('/api/loan-agreements/:agreementId/payments/:paymentId/receipt', receiptUpload.single('file'), async (req, res) => {
+  try {
+    const { agreementId, paymentId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    if (!paymentId || typeof paymentId !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'File is required'
+      });
+    }
+
+    let repaymentPlan = Array.isArray(agreement.repaymentPlan) ? agreement.repaymentPlan : [];
+    if (!repaymentPlan.length && agreement.loan) {
+      repaymentPlan = buildRepaymentPlan({
+        principal: Number(agreement.loan.acceptedAmount),
+        annualRate: Number(agreement.loan.interestRate),
+        tenureMonths: Number(agreement.loan.tenure),
+        startDate: agreement.createdAt || new Date()
+      });
+      if (repaymentPlan.length) {
+        await loanAgreementsCollection.updateOne(
+          { _id: new ObjectId(agreementId) },
+          { $set: { repaymentPlan } }
+        );
+      }
+    }
+    const paymentIdNumber = Number(paymentId);
+    if (!Number.isFinite(paymentIdNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid payment ID'
+      });
+    }
+    const index = repaymentPlan.findIndex((item) => Number(item.id) === paymentIdNumber);
+
+    if (index === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'Payment not found'
+      });
+    }
+
+    const url = `${req.protocol}://${req.get('host')}/uploads/agreements/${agreementId}/receipts/${req.file.filename}`;
+
+    repaymentPlan[index] = {
+      ...repaymentPlan[index],
+      receiptUrl: url,
+      receiptName: req.file.originalname
+    };
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $set: { repaymentPlan } }
+    );
+
+    res.status(201).json({
+      success: true,
+      data: {
+        url,
+        name: req.file.originalname
+      }
+    });
+  } catch (error) {
+    console.error('Error uploading receipt:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while uploading receipt'
     });
   }
 });
