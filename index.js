@@ -698,6 +698,7 @@ app.post('/api/campaigns', async (req, res) => {
       shortDescription,
       campaignStory,
       campaignImages,
+      campaignImage,
       urgencyLevel,
       campaignTags,
       creatorEmail
@@ -728,6 +729,17 @@ app.post('/api/campaigns', async (req, res) => {
       });
     }
 
+    // Normalize images (optional)
+    let normalizedImages = [];
+    if (Array.isArray(campaignImages)) {
+      normalizedImages = campaignImages.filter(Boolean);
+    } else if (typeof campaignImages === 'string' && campaignImages.trim()) {
+      normalizedImages = [campaignImages.trim()];
+    }
+    if (typeof campaignImage === 'string' && campaignImage.trim()) {
+      normalizedImages.push(campaignImage.trim());
+    }
+
     // Create new campaign
     const newCampaign = {
       campaignTitle,
@@ -737,7 +749,7 @@ app.post('/api/campaigns', async (req, res) => {
       location,
       shortDescription,
       campaignStory,
-      campaignImages: campaignImages || [],
+      campaignImages: normalizedImages,
       urgencyLevel: urgencyLevel.toLowerCase(),
       campaignTags: campaignTags || [],
       creatorEmail: creatorEmail || '',
@@ -789,7 +801,15 @@ app.get('/api/campaigns', async (req, res) => {
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.status(200).json(campaigns);
+    const campaignsWithImage = campaigns.map((campaign) => {
+      const images = Array.isArray(campaign.campaignImages) ? campaign.campaignImages : [];
+      return {
+        ...campaign,
+        campaignImage: images[0] || ''
+      };
+    });
+
+    res.status(200).json(campaignsWithImage);
 
   } catch (error) {
     console.error('Error fetching campaigns:', error);
@@ -823,9 +843,14 @@ app.get('/api/campaigns/:id', async (req, res) => {
       });
     }
 
+    const images = Array.isArray(campaign.campaignImages) ? campaign.campaignImages : [];
+
     res.status(200).json({
       success: true,
-      data: campaign
+      data: {
+        ...campaign,
+        campaignImage: images[0] || ''
+      }
     });
 
   } catch (error) {
