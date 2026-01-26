@@ -232,10 +232,29 @@ app.get('/api/loan-requests', async (req, res) => {
     // Build query filter
     let query = {};
     if (userEmail) {
+      if (typeof userEmail !== 'string' || !userEmail.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid userEmail'
+        });
+      }
       query.userEmail = userEmail;
     }
     if (status) {
+      if (typeof status !== 'string' || !status.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid status'
+        });
+      }
       query.status = status;
+    }
+
+    const hasFilters = Boolean(userEmail || status);
+    if (!hasFilters) {
+      query.status = { $nin: ['accepted', 'funded', 'closed'] };
+      query.acceptedOfferId = { $exists: false };
+      query.agreementId = { $exists: false };
     }
 
     const loanRequests = await loanRequestsCollection
@@ -287,6 +306,40 @@ app.get('/api/loan-requests/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching loan request' 
+    });
+  }
+});
+
+// Get all offers (optionally filtered by lender email)
+app.get('/api/offers', async (req, res) => {
+  try {
+    const { lenderEmail } = req.query;
+
+    let query = {};
+    if (lenderEmail) {
+      if (typeof lenderEmail !== 'string' || !lenderEmail.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid lenderEmail'
+        });
+      }
+      query.lenderEmail = lenderEmail;
+    }
+
+    const offers = await offersCollection
+      .find(query)
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      data: offers
+    });
+  } catch (error) {
+    console.error('Error fetching offers:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching offers'
     });
   }
 });
