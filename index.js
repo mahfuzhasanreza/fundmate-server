@@ -27,6 +27,7 @@ let diseaseCollection;
 let usersCollection;
 let loanRequestsCollection;
 let campaignsCollection;
+let offersCollection;
 
 async function run() {
   try {
@@ -35,6 +36,7 @@ async function run() {
     usersCollection = database.collection("users");
     loanRequestsCollection = database.collection("loanRequests");
     campaignsCollection = database.collection("campaigns");
+    offersCollection = database.collection("offers");
   } catch (error) {
     console.error("MongoDB connection error:", error);
     process.exit(1);
@@ -283,6 +285,192 @@ app.get('/api/loan-requests/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching loan request' 
+    });
+  }
+});
+
+// Create offer for a loan request
+app.post('/api/loan-requests/:id/offers', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { lenderName, lenderEmail, amount, interestRate, tenureMonths, message, status } = req.body;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid loan request ID'
+      });
+    }
+
+    const loanRequest = await loanRequestsCollection.findOne({
+      _id: new ObjectId(id)
+    });
+
+    if (!loanRequest) {
+      return res.status(404).json({
+        success: false,
+        message: 'Loan request not found'
+      });
+    }
+
+    if (!lenderName || !lenderEmail || amount === undefined || interestRate === undefined || tenureMonths === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: 'Lender Name, Lender Email, Amount, Interest Rate, and Tenure Months are required'
+      });
+    }
+
+    if (isNaN(amount) || Number(amount) <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Amount must be a positive number'
+      });
+    }
+
+    if (isNaN(interestRate) || Number(interestRate) < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Interest Rate must be a non-negative number'
+      });
+    }
+
+    if (isNaN(tenureMonths) || Number(tenureMonths) <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tenure Months must be a positive number'
+      });
+    }
+
+    const validStatuses = ['pending', 'accepted', 'rejected'];
+    const normalizedStatus = status ? String(status).toLowerCase() : 'pending';
+    if (!validStatuses.includes(normalizedStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be one of: pending, accepted, rejected'
+      });
+    }
+
+    const createdOffer = {
+      loanRequestId: new ObjectId(id),
+      lenderName,
+      lenderEmail,
+      amount: Number(amount),
+      interestRate: Number(interestRate),
+      tenureMonths: Number(tenureMonths),
+      message: message || '',
+      status: normalizedStatus,
+      createdAt: new Date()
+    };
+
+    const result = await offersCollection.insertOne(createdOffer);
+
+    res.status(201).json({
+      success: true,
+      data: { ...createdOffer, _id: result.insertedId }
+    });
+  } catch (error) {
+    console.error('Error creating offer:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while creating offer'
+    });
+  }
+});
+
+// Get all offers for a loan request
+app.get('/api/loan-requests/:id/offers', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid loan request ID'
+      });
+    }
+
+    const loanRequest = await loanRequestsCollection.findOne({
+      _id: new ObjectId(id)
+    });
+
+    if (!loanRequest) {
+      return res.status(404).json({
+        success: false,
+        message: 'Loan request not found'
+      });
+    }
+
+    const offers = await offersCollection
+      .find({ loanRequestId: new ObjectId(id) })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).json({
+      success: true,
+      data: offers
+    });
+  } catch (error) {
+    console.error('Error fetching offers:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching offers'
+    });
+  }
+});
+
+// Delete offer for a loan request
+app.delete('/api/loan-requests/:id/offers/:offerId', async (req, res) => {
+  try {
+    const { id, offerId } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid loan request ID'
+      });
+    }
+
+    if (!ObjectId.isValid(offerId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid offer ID'
+      });
+    }
+
+    const loanRequest = await loanRequestsCollection.findOne({
+      _id: new ObjectId(id)
+    });
+
+    if (!loanRequest) {
+      return res.status(404).json({
+        success: false,
+        message: 'Loan request not found'
+      });
+    }
+
+    const offer = await offersCollection.findOne({
+      _id: new ObjectId(offerId),
+      loanRequestId: new ObjectId(id)
+    });
+
+    if (!offer) {
+      return res.status(404).json({
+        success: false,
+        message: 'Offer not found'
+      });
+    }
+
+    await offersCollection.deleteOne({ _id: new ObjectId(offerId) });
+
+    res.status(200).json({
+      success: true,
+      message: 'Offer deleted'
+    });
+  } catch (error) {
+    console.error('Error deleting offer:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while deleting offer'
     });
   }
 });
