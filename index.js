@@ -548,9 +548,30 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
       });
     }
 
+    let borrower = null;
+    if (agreement.loanRequestId) {
+      const loanRequest = await loanRequestsCollection.findOne({
+        _id: new ObjectId(agreement.loanRequestId)
+      });
+
+      if (loanRequest) {
+        const email = loanRequest.userEmail || '';
+        const emailPrefix = email.includes('@') ? email.split('@')[0] : email;
+        borrower = {
+          name: loanRequest.borrowerName || loanRequest.userName || emailPrefix || '',
+          email,
+          avatar: loanRequest.borrowerAvatar || '',
+          location: loanRequest.borrowerLocation || ''
+        };
+      }
+    }
+
     res.status(200).json({
       success: true,
-      data: agreement
+      data: {
+        ...agreement,
+        borrower
+      }
     });
   } catch (error) {
     console.error('Error fetching agreement:', error);
