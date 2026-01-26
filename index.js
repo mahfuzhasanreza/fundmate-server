@@ -123,6 +123,38 @@ const receiptUpload = multer({
   }
 });
 
+const agreementDocsStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const { agreementId } = req.params;
+    const safeAgreementId = ObjectId.isValid(agreementId) ? agreementId : 'unknown';
+    const uploadDir = path.join(__dirname, 'uploads', 'agreements', safeAgreementId, 'documents');
+    fs.mkdirSync(uploadDir, { recursive: true });
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+const agreementDocsUpload = multer({
+  storage: agreementDocsStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = [
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ];
+    if (!allowed.includes(file.mimetype)) {
+      return cb(new Error('Only PDF, JPG, PNG, DOC, and DOCX files are allowed'));
+    }
+    cb(null, true);
+  }
+});
+
 // db connection
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.nz6fjje.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0`;
 
@@ -661,6 +693,7 @@ app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) =
       status: 'active',
       createdAt: new Date(),
       messages: [],
+      documents: [],
       repaymentPlan,
       loan: {
         originalAmount: Number(loanRequest.loanAmount || principal),
@@ -780,7 +813,8 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
       data: {
         ...agreement,
         borrower,
-        lender
+        lender,
+        documents: Array.isArray(agreement.documents) ? agreement.documents : []
       }
     });
   } catch (error) {
@@ -1056,6 +1090,102 @@ app.post('/api/loan-agreements/:agreementId/payments/:paymentId/reject', async (
     res.status(500).json({
       success: false,
       message: 'Server error while rejecting payment'
+    });
+  }
+});
+
+// Get documents for a loan agreement
+app.get('/api/loan-agreements/:agreementId/documents', async (req, res) => {
+  try {
+    const { agreementId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: Array.isArray(agreement.documents) ? agreement.documents : []
+    });
+  } catch (error) {
+    console.error('Error fetching agreement documents:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching agreement documents'
+    });
+  }
+});
+
+// Upload document for a loan agreement
+app.post('/api/loan-agreements/:agreementId/documents', agreementDocsUpload.single('file'), async (req, res) => {
+  try {
+    const { agreementId } = req.params;
+    const { uploadedBy } = req.body;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'File is required'
+      });
+    }
+
+    const url = `${req.protocol}://${req.get('host')}/uploads/agreements/${agreementId}/documents/${req.file.filename}`;
+    const entry = {
+      name: req.file.originalname,
+      url,
+      type: req.file.mimetype,
+      uploadedBy: uploadedBy === 'borrower' || uploadedBy === 'lender'
+        ? uploadedBy
+        : 'borrower',
+      createdAt: new Date()
+    };
+
+    await loanAgreementsCollection.updateOne(
+      { _id: new ObjectId(agreementId) },
+      { $push: { documents: entry } }
+    );
+
+    res.status(201).json({
+      success: true,
+      data: entry
+    });
+  } catch (error) {
+    console.error('Error uploading agreement document:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while uploading agreement document'
     });
   }
 });
@@ -1648,7 +1778,7 @@ app.use((err, req, res, next) => {
       message: err.message
     });
   }
-  if (err && err.message && err.message.includes('Only PDF, JPG, and PNG')) {
+  if (err && err.message && err.message.includes('Only PDF')) {
     return res.status(400).json({
       success: false,
       message: err.message
