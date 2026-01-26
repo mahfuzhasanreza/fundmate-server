@@ -1,10 +1,19 @@
 const express = require('express');
 const cors = require('cors');
+const http = require('http');
+const { Server } = require('socket.io');
 require('dotenv').config();
 const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
 const bcrypt = require('bcrypt');
 const app = express();
 const port = process.env.PORT || 5000;
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST', 'DELETE', 'PUT', 'PATCH', 'OPTIONS']
+  }
+});
 
 // middleware
 app.use(cors());
@@ -51,6 +60,45 @@ run().catch(console.dir);
 
 app.get('/', (req, res) => {
   res.send('FundMate Server is running!');
+});
+
+io.on('connection', (socket) => {
+  socket.on('agreement:join', ({ agreementId }) => {
+    if (!agreementId || !ObjectId.isValid(agreementId)) return;
+    socket.join(`agreement:${agreementId}`);
+  });
+
+  socket.on('agreement:message', async ({ agreementId, message }) => {
+    try {
+      if (!agreementId || !ObjectId.isValid(agreementId)) return;
+      if (!message || typeof message !== 'object') return;
+
+      const sanitizedMessage = {
+        id: String(message.id || new ObjectId()),
+        sender: message.sender,
+        message: message.message || '',
+        timestamp: message.timestamp || new Date().toISOString(),
+        attachments: Array.isArray(message.attachments) ? message.attachments : []
+      };
+
+      await loanAgreementsCollection.updateOne(
+        { _id: new ObjectId(agreementId) },
+        { $push: { messages: sanitizedMessage } }
+      );
+
+      io.to(`agreement:${agreementId}`).emit('agreement:message', {
+        agreementId,
+        message: sanitizedMessage
+      });
+    } catch (error) {
+      console.error('Error saving agreement message:', error);
+    }
+  });
+
+  socket.on('agreement:leave', ({ agreementId }) => {
+    if (!agreementId || !ObjectId.isValid(agreementId)) return;
+    socket.leave(`agreement:${agreementId}`);
+  });
 });
 
 // API endpoints
@@ -467,6 +515,7 @@ app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) =
       offerId: new ObjectId(offerId),
       status: 'active',
       createdAt: new Date(),
+      messages: [],
       loan: {
         originalAmount: Number(loanRequest.loanAmount || principal),
         acceptedAmount: principal,
@@ -1113,6 +1162,6 @@ app.delete('/api/campaigns/:id/donations/:donationId', async (req, res) => {
   }
 });
 
-app.listen(port, () => {
-    console.log(`FundMate server is running on port: ${port}`);
+server.listen(port, () => {
+  console.log(`FundMate server is running on port: ${port}`);
 });
