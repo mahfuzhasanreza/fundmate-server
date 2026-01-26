@@ -23,6 +23,30 @@ app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
+const loanAttachmentsStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const uploadDir = path.join(__dirname, 'uploads', 'loan-attachments', 'tmp');
+    fs.mkdirSync(uploadDir, { recursive: true });
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+const loanAttachmentsUpload = multer({
+  storage: loanAttachmentsStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
+    if (!allowed.includes(file.mimetype)) {
+      return cb(new Error('Only PDF, JPG, and PNG files are allowed'));
+    }
+    cb(null, true);
+  }
+});
+
 const agreementUploadStorage = multer.diskStorage({
   destination: (req, file, cb) => {
     const { agreementId } = req.params;
@@ -234,7 +258,7 @@ app.get('/', (req, res) => {
 });
 
 // Create loan request endpoint
-app.post('/api/loan-requests', async (req, res) => {
+app.post('/api/loan-requests', loanAttachmentsUpload.array('attachments', 5), async (req, res) => {
   try {
     const { 
       loanTitle, 
@@ -244,7 +268,6 @@ app.post('/api/loan-requests', async (req, res) => {
       interestRate,
       repaymentSchedule,
       collateralNotes,
-      attachments,
       userEmail,
       borrowerName,
       borrowerAvatar,
@@ -252,10 +275,10 @@ app.post('/api/loan-requests', async (req, res) => {
     } = req.body;
 
     // Validate required fields
-    if (!loanTitle || !loanAmount || !purpose || !preferredTenure || !repaymentSchedule || !userEmail) {
+    if (!loanTitle || !loanAmount || !purpose || !preferredTenure || !repaymentSchedule || !userEmail || interestRate === undefined) {
       return res.status(400).json({ 
         success: false, 
-        message: 'Loan Title, Loan Amount, Purpose, Preferred Tenure, Repayment Schedule, and User Email are required' 
+        message: 'Loan Title, Loan Amount, Purpose, Preferred Tenure, Interest Rate, Repayment Schedule, and User Email are required' 
       });
     }
 
@@ -267,16 +290,22 @@ app.post('/api/loan-requests', async (req, res) => {
       });
     }
 
+    if (isNaN(interestRate) || Number(interestRate) < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Interest Rate must be a non-negative number'
+      });
+    }
+
     // Create new loan request
     const newLoanRequest = {
       loanTitle,
       loanAmount: parseFloat(loanAmount),
       purpose,
       preferredTenure,
-      interestRate: interestRate !== undefined ? Number(interestRate) : undefined,
+      interestRate: Number(interestRate),
       repaymentSchedule,
       collateralNotes: collateralNotes || '',
-      attachments: attachments || [],
       userEmail: userEmail || '',
       borrowerName: borrowerName || '',
       borrowerAvatar: borrowerAvatar || '',
@@ -287,10 +316,39 @@ app.post('/api/loan-requests', async (req, res) => {
 
     const result = await loanRequestsCollection.insertOne(newLoanRequest);
 
+    const attachments = Array.isArray(req.files) ? req.files : [];
+    let attachmentMeta = [];
+
+    if (attachments.length) {
+      const loanId = String(result.insertedId);
+      const targetDir = path.join(__dirname, 'uploads', 'loan-attachments', loanId);
+      fs.mkdirSync(targetDir, { recursive: true });
+
+      attachmentMeta = attachments.map((file) => {
+        const finalName = file.filename;
+        const finalPath = path.join(targetDir, finalName);
+        fs.renameSync(file.path, finalPath);
+        const url = `${req.protocol}://${req.get('host')}/uploads/loan-attachments/${loanId}/${finalName}`;
+        return {
+          name: file.originalname,
+          url,
+          type: file.mimetype,
+          size: file.size
+        };
+      });
+
+      await loanRequestsCollection.updateOne(
+        { _id: result.insertedId },
+        { $set: { attachments: attachmentMeta } }
+      );
+    }
+
     res.status(201).json({
       success: true,
-      message: 'Loan request submitted successfully',
-      loanRequestId: result.insertedId
+      data: {
+        _id: result.insertedId,
+        attachments: attachmentMeta
+      }
     });
 
   } catch (error) {
@@ -1229,6 +1287,23 @@ app.delete('/api/campaigns/:id/donations/:donationId', async (req, res) => {
       message: 'Server error while deleting donation'
     });
   }
+});
+
+// Multer errors (file size/type)
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    return res.status(400).json({
+      success: false,
+      message: err.message
+    });
+  }
+  if (err && err.message && err.message.includes('Only PDF, JPG, and PNG')) {
+    return res.status(400).json({
+      success: false,
+      message: err.message
+    });
+  }
+  next(err);
 });
 
 server.listen(port, () => {
