@@ -28,6 +28,7 @@ let usersCollection;
 let loanRequestsCollection;
 let campaignsCollection;
 let offersCollection;
+let loanAgreementsCollection;
 
 async function run() {
   try {
@@ -37,6 +38,7 @@ async function run() {
     loanRequestsCollection = database.collection("loanRequests");
     campaignsCollection = database.collection("campaigns");
     offersCollection = database.collection("offers");
+    loanAgreementsCollection = database.collection("loanAgreements");
   } catch (error) {
     console.error("MongoDB connection error:", error);
     process.exit(1);
@@ -285,6 +287,162 @@ app.get('/api/loan-requests/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching loan request' 
+    });
+  }
+});
+
+// Accept an offer and create a loan agreement
+app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) => {
+  try {
+    const { loanId, offerId } = req.params;
+
+    if (!ObjectId.isValid(loanId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid loan request ID'
+      });
+    }
+
+    if (!ObjectId.isValid(offerId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid offer ID'
+      });
+    }
+
+    const loanRequest = await loanRequestsCollection.findOne({
+      _id: new ObjectId(loanId)
+    });
+
+    if (!loanRequest) {
+      return res.status(404).json({
+        success: false,
+        message: 'Loan request not found'
+      });
+    }
+
+    const offer = await offersCollection.findOne({
+      _id: new ObjectId(offerId),
+      loanRequestId: new ObjectId(loanId)
+    });
+
+    if (!offer) {
+      return res.status(404).json({
+        success: false,
+        message: 'Offer not found'
+      });
+    }
+
+    if (offer.status !== 'pending') {
+      return res.status(409).json({
+        success: false,
+        message: 'Offer already processed'
+      });
+    }
+
+    const principal = Number(offer.amount);
+    const tenure = Number(offer.tenureMonths);
+    const annualRate = Number(offer.interestRate);
+    const monthlyRate = annualRate / 100 / 12;
+    const monthlyPayment = monthlyRate > 0
+      ? (principal * monthlyRate * Math.pow(1 + monthlyRate, tenure)) / (Math.pow(1 + monthlyRate, tenure) - 1)
+      : principal / tenure;
+
+    const newAgreement = {
+      loanRequestId: new ObjectId(loanId),
+      offerId: new ObjectId(offerId),
+      status: 'active',
+      createdAt: new Date(),
+      loan: {
+        originalAmount: Number(loanRequest.loanAmount || principal),
+        acceptedAmount: principal,
+        interestRate: annualRate,
+        purpose: loanRequest.purpose || '',
+        tenure,
+        monthlyPayment: Number.isFinite(monthlyPayment) ? Number(monthlyPayment.toFixed(2)) : 0
+      },
+      borrower: {
+        name: loanRequest.userName || loanRequest.fullName || '',
+        email: loanRequest.userEmail || ''
+      },
+      lender: {
+        name: offer.lenderName || '',
+        email: offer.lenderEmail || ''
+      }
+    };
+
+    const agreementResult = await loanAgreementsCollection.insertOne(newAgreement);
+
+    await offersCollection.updateOne(
+      { _id: new ObjectId(offerId) },
+      { $set: { status: 'accepted' } }
+    );
+
+    await offersCollection.updateMany(
+      {
+        loanRequestId: new ObjectId(loanId),
+        _id: { $ne: new ObjectId(offerId) },
+        status: 'pending'
+      },
+      { $set: { status: 'rejected' } }
+    );
+
+    await loanRequestsCollection.updateOne(
+      { _id: new ObjectId(loanId) },
+      {
+        $set: {
+          status: 'accepted',
+          acceptedOfferId: new ObjectId(offerId),
+          agreementId: agreementResult.insertedId
+        }
+      }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: { agreementId: agreementResult.insertedId }
+    });
+  } catch (error) {
+    console.error('Error accepting offer:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while accepting offer'
+    });
+  }
+});
+
+// Get loan agreement by ID
+app.get('/api/loan-agreements/:agreementId', async (req, res) => {
+  try {
+    const { agreementId } = req.params;
+
+    if (!ObjectId.isValid(agreementId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid agreement ID'
+      });
+    }
+
+    const agreement = await loanAgreementsCollection.findOne({
+      _id: new ObjectId(agreementId)
+    });
+
+    if (!agreement) {
+      return res.status(404).json({
+        success: false,
+        message: 'Agreement not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: agreement
+    });
+  } catch (error) {
+    console.error('Error fetching agreement:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching agreement'
     });
   }
 });
