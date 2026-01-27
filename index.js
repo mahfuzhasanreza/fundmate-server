@@ -346,6 +346,74 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+const SSLCommerzPayment = require('sslcommerz-lts')
+const store_id = process.env.STORE_ID;
+const store_passwd = process.env.STORE_PASS;
+const is_live = false //true for live, false for sandbox
+
+
+
+//sslcommerz init
+app.get('/init', (req, res) => {
+    const campaignId = req.query && req.query.campaignId ? req.query.campaignId : '';
+    const data = {
+        total_amount: 100,
+        currency: 'BDT',
+        tran_id: 'REF123', // use unique tran_id for each api call
+        success_url: `http://localhost:3000/campaign/${campaignId}`,
+        fail_url:    `http://localhost:3000/campaign/${campaignId}`,
+        cancel_url:  `http://localhost:3000/campaign/${campaignId}`,
+        shipping_method: 'Courier',
+        product_name: 'Computer.',
+        product_category: 'Electronic',
+        product_profile: 'general',
+        value_a: campaignId,
+        cus_name: 'Customer Name',
+        cus_email: 'customer@example.com',
+        cus_add1: 'Dhaka',
+        cus_add2: 'Dhaka',
+        cus_city: 'Dhaka',
+        cus_state: 'Dhaka',
+        cus_postcode: '1000',
+        cus_country: 'Bangladesh',
+        cus_phone: '01711111111',
+        cus_fax: '01711111111',
+        ship_name: 'Customer Name',
+        ship_add1: 'Dhaka',
+        ship_add2: 'Dhaka',
+        ship_city: 'Dhaka',
+        ship_state: 'Dhaka',
+        ship_postcode: 1000,
+        ship_country: 'Bangladesh',
+    };
+    const sslcz = new SSLCommerzPayment(store_id, store_passwd, is_live)
+    sslcz.init(data).then(apiResponse => {
+        // Redirect the user to payment gateway
+        let GatewayPageURL = apiResponse.GatewayPageURL
+        res.redirect(GatewayPageURL)
+        console.log('Redirecting to: ', GatewayPageURL)
+    });
+})
+
+
+//sslcommerz validation 
+
+app.get('/validate', (req, res) => {
+    const data = {
+        val_id:ADGAHHGDAKJ456454 //that you go from sslcommerz response
+    };
+    const sslcz = new SSLCommerzPayment(store_id, store_passwd, is_live)
+    sslcz.validate(data).then(data => {
+        //process the response that got from sslcommerz 
+       // https://developer.sslcommerz.com/doc/v4/#order-validation-api
+    });
+}) 
+
+
+
+
+
+
 app.get('/', (req, res) => {
   res.send('FundMate API running');
 });
@@ -1941,6 +2009,12 @@ app.use((err, req, res, next) => {
     });
   }
   next(err);
+});
+
+// Serve frontend (Vite build) with SPA fallback
+app.use(express.static(path.join(__dirname, '..', 'fundmate-client', 'dist')));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'fundmate-client', 'dist', 'index.html'));
 });
 
 server.listen(port, () => {
