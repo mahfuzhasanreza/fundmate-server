@@ -205,16 +205,59 @@ io.on('connection', (socket) => {
     socket.join(`agreement:${agreementId}`);
   });
 
-  socket.on('agreement:message', async ({ agreementId, message }) => {
+  socket.on('agreement:message', async (payload = {}) => {
     try {
+      const { agreementId, message } = payload || {};
       if (!agreementId || !ObjectId.isValid(agreementId)) return;
       if (!message || typeof message !== 'object') return;
 
+      let sender =
+        message.sender ||
+        message.senderRole ||
+        message.role ||
+        payload.senderRole ||
+        payload.role ||
+        '';
+
+      let content =
+        message.message ||
+        message.text ||
+        message.content ||
+        '';
+      if (!content && typeof payload.text === 'string') {
+        content = payload.text;
+      }
+
+      if (!sender && typeof payload.senderEmail === 'string') {
+        const agreementForSender = await loanAgreementsCollection.findOne({
+          _id: new ObjectId(agreementId)
+        });
+        const borrowerEmail =
+          agreementForSender && agreementForSender.borrower && agreementForSender.borrower.email
+            ? agreementForSender.borrower.email
+            : '';
+        const lenderEmail =
+          agreementForSender && agreementForSender.lender && agreementForSender.lender.email
+            ? agreementForSender.lender.email
+            : '';
+        if (borrowerEmail && payload.senderEmail === borrowerEmail) {
+          sender = 'borrower';
+        } else if (lenderEmail && payload.senderEmail === lenderEmail) {
+          sender = 'lender';
+        }
+      }
+
+      const timestamp =
+        message.timestamp ||
+        message.createdAt ||
+        message.updatedAt ||
+        new Date().toISOString();
+
       const sanitizedMessage = {
-        id: String(message.id || new ObjectId()),
-        sender: message.sender,
-        message: message.message || '',
-        timestamp: message.timestamp || new Date().toISOString(),
+        id: String(message.id || message._id || new ObjectId()),
+        sender,
+        message: content,
+        timestamp,
         attachments: Array.isArray(message.attachments) ? message.attachments : []
       };
 
@@ -551,7 +594,22 @@ app.get('/api/loan-requests', async (req, res) => {
     if (!hasFilters) {
       query.status = { $nin: ['accepted', 'funded', 'closed'] };
       query.acceptedOfferId = { $exists: false };
-      query.agreementId = { $exists: false };
+      query.agreementId = { $exists: false }; let query = {};
+    if (userEmail) {
+      if (typeof userEmail !== 'string' || !userEmail.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid userEmail'
+        });
+      }
+      query.userEmail = userEmail;
+    }
+    if (status) {
+      if (typeof status !== 'string' || !status.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid status'
+        });
     }
 
     const loanRequests = await loanRequestsCollection
@@ -877,12 +935,23 @@ app.get('/api/loan-agreements/:agreementId', async (req, res) => {
       email: agreement.lender && agreement.lender.email ? agreement.lender.email : ''
     };
 
+    const messages = Array.isArray(agreement.messages)
+      ? agreement.messages.map((msg) => ({
+          id: String(msg.id || msg._id || new ObjectId()),
+          sender: msg.sender || msg.senderRole || msg.role || '',
+          message: msg.message || msg.text || msg.content || '',
+          timestamp: msg.timestamp || msg.createdAt || msg.updatedAt || '',
+          attachments: Array.isArray(msg.attachments) ? msg.attachments : []
+        }))
+      : [];
+
     res.status(200).json({
       success: true,
       data: {
         ...agreement,
         borrower,
         lender,
+        messages,
         documents: Array.isArray(agreement.documents)
           ? agreement.documents.map((doc) => ({
               ...doc,
