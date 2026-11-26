@@ -3,6 +3,7 @@ const cors = require('cors');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const multer = require('multer');
 const { Server } = require('socket.io');
 require('dotenv').config();
@@ -387,6 +388,47 @@ app.post('/api/login', async (req, res) => {
       message: 'Server error during login' 
     });
   }
+});
+
+// Admin login (credentials come from ADMIN_EMAIL / ADMIN_PASSWORD env vars)
+const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest();
+const safeEqual = (a, b) => crypto.timingSafeEqual(sha256(a), sha256(b));
+
+app.post('/api/admin/login', (req, res) => {
+  const adminEmail = process.env.ADMIN_EMAIL;
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  if (!adminEmail || !adminPassword) {
+    return res.status(503).json({
+      success: false,
+      message: 'Admin login is not configured on the server'
+    });
+  }
+
+  const { email, password } = req.body || {};
+  if (!email || !password) {
+    return res.status(400).json({
+      success: false,
+      message: 'Email and password are required'
+    });
+  }
+
+  const emailOk = safeEqual(String(email).trim().toLowerCase(), adminEmail.trim().toLowerCase());
+  const passwordOk = safeEqual(password, adminPassword);
+  if (!emailOk || !passwordOk) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid admin email or password'
+    });
+  }
+
+  res.status(200).json({
+    success: true,
+    data: {
+      email: adminEmail,
+      name: process.env.ADMIN_NAME || 'Admin',
+      role: 'admin'
+    }
+  });
 });
 
 const SSLCommerzPayment = require('sslcommerz-lts')
