@@ -594,22 +594,7 @@ app.get('/api/loan-requests', async (req, res) => {
     if (!hasFilters) {
       query.status = { $nin: ['accepted', 'funded', 'closed'] };
       query.acceptedOfferId = { $exists: false };
-      query.agreementId = { $exists: false }; let query = {};
-    if (userEmail) {
-      if (typeof userEmail !== 'string' || !userEmail.trim()) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid userEmail'
-        });
-      }
-      query.userEmail = userEmail;
-    }
-    if (status) {
-      if (typeof status !== 'string' || !status.trim()) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid status'
-        });
+      query.agreementId = { $exists: false };
     }
 
     const loanRequests = await loanRequestsCollection
@@ -876,6 +861,23 @@ app.post('/api/loan-requests/:loanId/offers/:offerId/accept', async (req, res) =
     res.status(500).json({
       success: false,
       message: 'Server error while accepting offer'
+    });
+  }
+});
+
+// List all loan agreements (admin)
+app.get('/api/loan-agreements', async (req, res) => {
+  try {
+    const agreements = await loanAgreementsCollection
+      .find({}, { projection: { messages: 0, documents: 0 } })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.status(200).json({ success: true, data: agreements });
+  } catch (error) {
+    console.error('Error fetching loan agreements:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching loan agreements'
     });
   }
 });
@@ -1890,6 +1892,23 @@ app.get('/api/campaigns/:id', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Server error while fetching campaign' 
+    });
+  }
+});
+
+// List all donations across campaigns (admin)
+app.get('/api/donations', async (req, res) => {
+  try {
+    const donations = await donationsCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.status(200).json({ success: true, data: donations });
+  } catch (error) {
+    console.error('Error fetching donations:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error while fetching donations'
     });
   }
 });
