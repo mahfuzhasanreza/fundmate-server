@@ -8,7 +8,7 @@ REST + WebSocket API for **FundMate**, a peer-to-peer lending and crowdfunding p
 ![Socket.IO](https://img.shields.io/badge/Socket.IO-4.x-010101?logo=socket.io&logoColor=white)
 ![Vercel](https://img.shields.io/badge/Deployed%20on-Vercel-000000?logo=vercel&logoColor=white)
 
-**Live API:** https://fundmate-server-six.vercel.app
+**Live API:** https://fundmate-server-six.vercel.app &nbsp;·&nbsp; **Client:** https://yourfundmate.vercel.app &nbsp;·&nbsp; **Admin:** https://fundmate-console.vercel.app
 
 ---
 
